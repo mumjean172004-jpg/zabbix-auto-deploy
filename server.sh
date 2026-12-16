@@ -117,6 +117,8 @@ DEFAULT_CONFIG = {
     "zbx_web_port": "8080",
     "zbx_api_user": "Admin",
     "zbx_api_pass": "zabbix",
+    "linux_prefix": "Linux Agent",
+    "win_prefix": "Windows Agent",
 }
 
 def load_config():
@@ -156,43 +158,7 @@ def register_host_zabbix(cfg, hostname, agent_ip, template_name, group_name):
         return f"Host '{hostname}' มีอยู่ในระบบแล้ว"
 
     groups = rpc("hostgroup.get", {"filter": {"name": [group_name]}}, token)
-    templates = rpc("template.get", {"filter": {"host": [template_name]}}, token)
-    if not groups or not templates:
-        raise RuntimeError(f"ไม่พบ Group '{group_name}' หรือ Template '{template_name}'")
-
-    rpc("host.create", {
-        "host": hostname,
-        "interfaces": [{"type": 1, "main": 1, "useip": 1, "ip": agent_ip, "dns": "", "port": "10050"}],
-        "groups": [{"groupid": groups[0]["groupid"]}],
-        "templates": [{"templateid": templates[0]["templateid"]}],
-    }, token)
-    return f"เพิ่ม Host '{hostname}' ({agent_ip}) สำเร็จ"
-
-@app.route("/linux")
-def pull_linux():
-    cfg = load_config()
-    panel_host = request.host
-    script = f"""#!/bin/bash
-set -e
-export NON_INTERACTIVE=1
-export ZBX_SERVER_IP="{cfg['zbx_server_ip']}"
-export AGENT_HOSTNAME="$(hostname)"
-export INSTALL_PG_PLUGIN="n"
-
-curl -fsSL "{cfg['url_linux_agent']}" | bash
-
-AGENT_IP=$(hostname -I | awk '{{print $1}}')
-curl -fsSL -X POST "http://{panel_host}/api/auto-register" \\
-  -H "Content-Type: application/json" \\
-  -d "{{\\"os\\":\\"linux\\",\\"hostname\\":\\"$AGENT_HOSTNAME\\",\\"ip\\":\\"$AGENT_IP\\"}}" || true
-echo "[DONE] ลงทะเบียน Host $AGENT_HOSTNAME ($AGENT_IP) เข้าสู่ Zabbix เรียบร้อย!"
-"""
-    return Response(script, mimetype="text/plain")
-
-@app.route("/win")
-def pull_windows():
-    cfg = load_config()
-    panel_host = request.host
-    script = f"""$ErrorActionPreference = "Stop"
-$env:NON_INTERACTIVE = "1"
-$env:
+    if not groups:
+        created = rpc("hostgroup.create", {"name": group_name}, token)
+        group_id = created["groupids"][0]
+    else:
