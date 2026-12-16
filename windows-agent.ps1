@@ -57,7 +57,7 @@ $MsiArgs = @(
     "/i", "`"$MsiPath`"", "/qn", "/norestart",
     "LOGTYPE=file", "LOGFILE=`"C:\Program Files\Zabbix Agent 2\zabbix_agent2.log`"",
     "SERVER=$ZbxServerIP", "SERVERACTIVE=$ZbxServerIP",
-    "HOSTNAME=$AgentHostname", "LISTENPORT=$ListenPort", "ENABLEPATH=1"
+    "HOSTNAME=`"$AgentHostname`"", "LISTENPORT=$ListenPort", "ENABLEPATH=1"
 )
 $Process = Start-Process -FilePath "msiexec.exe" -ArgumentList $MsiArgs -Wait -PassThru
 if ($Process.ExitCode -ne 0 -and $Process.ExitCode -ne 3010) {
