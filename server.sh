@@ -144,6 +144,7 @@ cat <<'PYEOF' > /opt/zabbix-control/app.py
 import json
 import os
 import re
+import socket
 import subprocess
 from functools import wraps
 from flask import Flask, request, jsonify, session, redirect, url_for, render_template_string, Response
@@ -186,8 +187,13 @@ def save_config(data):
         json.dump(data, f, indent=2)
 
 def check_service(name):
+    port = 10051 if "zabbix" in name else 1514
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(1)
+        if s.connect_ex(("127.0.0.1", port)) == 0:
+            return True
     try:
-        res = subprocess.run(["systemctl", "is-active", name], capture_output=True, text=True)
+        res = subprocess.run(["/usr/bin/systemctl", "is-active", name], capture_output=True, text=True)
         return res.stdout.strip() == "active"
     except Exception:
         return False
@@ -199,7 +205,7 @@ def get_system_status():
     if os.path.exists("/root/wazuh-install-files.tar"):
         try:
             out = subprocess.check_output(
-                ["tar", "-O", "-xf", "/root/wazuh-install-files.tar", "wazuh-install-files/wazuh-passwords.txt"],
+                ["/usr/bin/tar", "-O", "-xf", "/root/wazuh-install-files.tar", "wazuh-install-files/wazuh-passwords.txt"],
                 text=True
             )
             m = re.search(r"indexer_username:\s*'admin'\s*\n\s*indexer_password:\s*'([^']+)'", out)
@@ -698,6 +704,7 @@ EOF
 
 systemctl daemon-reload
 systemctl enable --now zabbix-control
+systemctl restart zabbix-control
 
 firewall-cmd --permanent --add-port=${PANEL_PORT}/tcp 2>/dev/null || true
 if [ "$INSTALL_ZABBIX" = "y" ]; then
