@@ -16,6 +16,7 @@ PANEL_PORT="${PANEL_PORT:-5000}"
 PANEL_USER="${PANEL_USER:-admin}"
 PANEL_PASS="${PANEL_PASS:-zabbix}"
 WAZUH_VER="${WAZUH_VER:-4.14}"
+WAZUH_PASS="${WAZUH_PASS:-}"
 SERVER_IP=$(hostname -I | awk '{print $1}')
 
 # เมนูเลือกรูปแบบการติดตั้ง (รองรับทั้ง curl | bash และ bash server.sh)
@@ -70,6 +71,36 @@ if [ "$INSTALL_ZABBIX" = "y" ] && [ -z "$DB_PASS" ]; then
   else
     DB_PASS=$(tr -dc 'A-Za-z0-9@#%_' </dev/urandom | head -c 16 || true)
   fi
+fi
+
+if [ "$INSTALL_WAZUH" = "y" ] && [ -z "$WAZUH_PASS" ] && [ -r /dev/tty ]; then
+  echo "------------------------------------------------------------"
+  echo "  ตั้งรหัสผ่าน Wazuh Dashboard (User: admin)"
+  echo "  เงื่อนไข: 12-64 ตัวอักษร, มีพิมพ์ใหญ่, พิมพ์เล็ก, ตัวเลข และสัญลักษณ์ .,_+:@%^=~-"
+  echo "------------------------------------------------------------"
+  while true; do
+    read -rsp "กำหนดรหัสผ่าน Wazuh [กด Enter เพื่อใช้รหัสที่ Wazuh สุ่มให้]: " WAZUH_PASS_INPUT < /dev/tty
+    echo "" > /dev/tty
+    if [ -z "$WAZUH_PASS_INPUT" ]; then
+      echo ">>> จะใช้รหัสผ่านที่ Wazuh สุ่มให้อัตโนมัติ"
+      break
+    fi
+    if [ ${#WAZUH_PASS_INPUT} -lt 12 ] || [ ${#WAZUH_PASS_INPUT} -gt 64 ] || \
+       ! [[ "$WAZUH_PASS_INPUT" =~ [A-Z] ]] || ! [[ "$WAZUH_PASS_INPUT" =~ [a-z] ]] || \
+       ! [[ "$WAZUH_PASS_INPUT" =~ [0-9] ]] || ! [[ "$WAZUH_PASS_INPUT" =~ [.,_+:@%^=~-] ]] || \
+       ! [[ "$WAZUH_PASS_INPUT" =~ ^[A-Za-z0-9.,_+:@%^=~-]+$ ]]; then
+      echo "[WARN] รหัสผ่านไม่ตรงตามเงื่อนไขของ Wazuh กรุณาลองใหม่อีกครั้ง"
+      continue
+    fi
+    read -rsp "ยืนยันรหัสผ่าน Wazuh อีกครั้ง: " WAZUH_PASS_CONFIRM < /dev/tty
+    echo "" > /dev/tty
+    if [ "$WAZUH_PASS_INPUT" = "$WAZUH_PASS_CONFIRM" ]; then
+      WAZUH_PASS="$WAZUH_PASS_INPUT"
+      break
+    else
+      echo "[WARN] รหัสผ่านไม่ตรงกัน กรุณาลองใหม่อีกครั้ง"
+    fi
+  done
 fi
 
 echo "============================================================"
@@ -202,6 +233,15 @@ if [ "$INSTALL_WAZUH" = "y" ]; then
   curl -sO "https://packages.wazuh.com/${WAZUH_VER}/wazuh-install.sh"
   bash wazuh-install.sh -a -i
   chmod 600 /root/wazuh-install-files.tar 2>/dev/null || true
+  if [ -n "$WAZUH_PASS" ]; then
+    echo ">>> กำลังตั้งรหัสผ่าน Wazuh Dashboard (admin) ตามที่กำหนด..."
+    WZ_PASS_TOOL="/usr/share/wazuh-indexer/tools/wazuh-passwords-tool.sh"
+    if [ ! -f "$WZ_PASS_TOOL" ]; then
+      curl -sO "https://packages.wazuh.com/${WAZUH_VER}/wazuh-passwords-tool.sh"
+      WZ_PASS_TOOL="/root/wazuh-passwords-tool.sh"
+    fi
+    bash "$WZ_PASS_TOOL" -u admin -p "$WAZUH_PASS"
+  fi
 else
   echo "[STEP 3/5] ข้ามการติดตั้ง Wazuh Server (ตามตัวเลือกโหมด $INSTALL_MODE)"
 fi
@@ -213,6 +253,10 @@ python3 -m pip install --upgrade pip -q
 python3 -m pip install flask requests -q
 
 mkdir -p /opt/zabbix-control
+if [ "$INSTALL_WAZUH" = "y" ] && [ -n "$WAZUH_PASS" ]; then
+  printf '%s' "$WAZUH_PASS" > /opt/zabbix-control/wazuh_admin_pass
+  chmod 600 /opt/zabbix-control/wazuh_admin_pass
+fi
 
 cat <<'PYEOF' > /opt/zabbix-control/app.py
 import json
@@ -276,7 +320,15 @@ def get_system_status():
     zbx_active = check_service("zabbix-server")
     wz_active = check_service("wazuh-manager")
     admin_pass = "ยังไม่พบไฟล์รหัสผ่าน"
-    if os.path.exists("/root/wazuh-install-files.tar"):
+    if os.path.exists("/opt/zabbix-control/wazuh_admin_pass"):
+        try:
+            with open("/opt/zabbix-control/wazuh_admin_pass", "r", encoding="utf-8") as f:
+                custom_pass = f.read().strip()
+            if custom_pass:
+                admin_pass = custom_pass
+        except Exception:
+            pass
+    if admin_pass == "ยังไม่พบไฟล์รหัสผ่าน" and os.path.exists("/root/wazuh-install-files.tar"):
         try:
             out = subprocess.check_output(
                 ["/usr/bin/tar", "-O", "-xf", "/root/wazuh-install-files.tar", "wazuh-install-files/wazuh-passwords.txt"],
@@ -798,6 +850,10 @@ if [ "$INSTALL_ZABBIX" = "y" ]; then
   echo "  - Zabbix DB Password  : $DB_PASS (user: zabbix, db: zabbix)"
 fi
 if [ "$INSTALL_WAZUH" = "y" ]; then
-  echo "  - Wazuh Dashboard     : https://$SERVER_IP:443 (ดูรหัสผ่านในหน้า Web Control)"
+  if [ -n "$WAZUH_PASS" ]; then
+    echo "  - Wazuh Dashboard     : https://$SERVER_IP:443 (admin / $WAZUH_PASS)"
+  else
+    echo "  - Wazuh Dashboard     : https://$SERVER_IP:443 (ดูรหัสผ่านในหน้า Web Control)"
+  fi
 fi
 echo "============================================================"
