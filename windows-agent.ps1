@@ -44,7 +44,7 @@ if ($LocalMsi) {
     if ($FoundUrl) {
         $MsiPath = "$env:TEMP\$FoundFile"
         $CleanupMsi = $true
-        & curl.exe -f -L --ssl-no-revoke -A "Mozilla/5.0" "$FoundUrl" -o "$MsiPath"
+        & curl.exe -fsS -L --ssl-no-revoke -A "Mozilla/5.0" "$FoundUrl" -o "$MsiPath"
     }
 }
 
