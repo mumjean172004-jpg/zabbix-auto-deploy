@@ -10,7 +10,7 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
-DB_PASS="${DB_PASS:-Zabbix@2026}"
+DB_PASS="${DB_PASS:-}"
 WEB_PORT="${WEB_PORT:-8080}"
 PANEL_PORT="${PANEL_PORT:-5000}"
 PANEL_USER="${PANEL_USER:-admin}"
@@ -48,6 +48,30 @@ case "$INSTALL_MODE" in
   *)      echo "[ERROR] INSTALL_MODE ไม่ถูกต้อง (ใช้ได้เฉพาะ zabbix, wazuh, both)"; exit 1 ;;
 esac
 
+if [ "$INSTALL_ZABBIX" = "y" ] && [ -z "$DB_PASS" ]; then
+  if [ -r /dev/tty ]; then
+    while true; do
+      read -rsp "กำหนดรหัสผ่านฐานข้อมูล Zabbix (PostgreSQL) [กด Enter เพื่อสุ่มอัตโนมัติ]: " DB_PASS_INPUT < /dev/tty
+      echo "" > /dev/tty
+      if [ -z "$DB_PASS_INPUT" ]; then
+        DB_PASS=$(tr -dc 'A-Za-z0-9@#%_' </dev/urandom | head -c 16 || true)
+        echo ">>> สุ่มรหัสผ่านฐานข้อมูล Zabbix ให้อัตโนมัติเรียบร้อย"
+        break
+      fi
+      read -rsp "ยืนยันรหัสผ่านฐานข้อมูล Zabbix อีกครั้ง: " DB_PASS_CONFIRM < /dev/tty
+      echo "" > /dev/tty
+      if [ "$DB_PASS_INPUT" = "$DB_PASS_CONFIRM" ]; then
+        DB_PASS="$DB_PASS_INPUT"
+        break
+      else
+        echo "[WARN] รหัสผ่านไม่ตรงกัน กรุณาลองใหม่อีกครั้ง"
+      fi
+    done
+  else
+    DB_PASS=$(tr -dc 'A-Za-z0-9@#%_' </dev/urandom | head -c 16 || true)
+  fi
+fi
+
 echo "============================================================"
 echo "  เริ่มติดตั้งระบบ (Server IP: $SERVER_IP | โหมด: $INSTALL_MODE)"
 echo "============================================================"
@@ -68,7 +92,8 @@ if [ "$INSTALL_ZABBIX" = "y" ]; then
   fi
   systemctl enable --now postgresql-15
 
-  su - postgres -c "psql -tc \"SELECT 1 FROM pg_roles WHERE rolname='zabbix'\" | grep -q 1 || psql -c \"CREATE USER zabbix WITH PASSWORD '$DB_PASS';\""
+  DB_PASS_SQL="${DB_PASS//\'/\'\'}"
+  su - postgres -c "psql -tc \"SELECT 1 FROM pg_roles WHERE rolname='zabbix'\" | grep -q 1 && psql -c \"ALTER USER zabbix WITH PASSWORD '$DB_PASS_SQL';\" || psql -c \"CREATE USER zabbix WITH PASSWORD '$DB_PASS_SQL';\""
   su - postgres -c "psql -tc \"SELECT 1 FROM pg_database WHERE datname='zabbix'\" | grep -q 1 || psql -c \"CREATE DATABASE zabbix OWNER zabbix;\""
 
   echo "[STEP 2/5] ติดตั้งแพ็กเกจ Zabbix 7.0 LTS และ PHP 8.2..."
@@ -86,7 +111,56 @@ if [ "$INSTALL_ZABBIX" = "y" ]; then
 
   sed -i 's/ident/md5/g; s/peer/trust/g' /var/lib/pgsql/15/data/pg_hba.conf
   systemctl restart postgresql-15
-  sed -i "s/^# DBPassword=.*/DBPassword=$DB_PASS/" /etc/zabbix/zabbix_server.conf
+  sed -i '/^#\? *DBPassword=/d' /etc/zabbix/zabbix_server.conf
+  printf 'DBPassword=%s\n' "$DB_PASS" >> /etc/zabbix/zabbix_server.conf
+
+  DB_PASS_PHP="${DB_PASS//\\/\\\\}"
+  DB_PASS_PHP="${DB_PASS_PHP//\'/\\\'}"
+  mkdir -p /etc/zabbix/web
+  cat <<EOF > /etc/zabbix/web/zabbix.conf.php
+<?php
+// Zabbix GUI configuration file.
+
+\$DB['TYPE']     = 'POSTGRESQL';
+\$DB['SERVER']   = 'localhost';
+\$DB['PORT']     = '0';
+\$DB['DATABASE'] = 'zabbix';
+\$DB['USER']     = 'zabbix';
+\$DB['PASSWORD'] = '$DB_PASS_PHP';
+
+// Schema name. Used for PostgreSQL.
+\$DB['SCHEMA'] = '';
+
+// Used for TLS connection.
+\$DB['ENCRYPTION']       = false;
+\$DB['KEY_FILE']         = '';
+\$DB['CERT_FILE']        = '';
+\$DB['CA_FILE']          = '';
+\$DB['VERIFY_HOST']      = false;
+\$DB['CIPHER_LIST']      = '';
+
+// Vault configuration. Supported only by HashiCorp Vault and CyberArk Vault.
+\$DB['VAULT']            = '';
+\$DB['VAULT_URL']        = '';
+\$DB['VAULT_DB_PATH']    = '';
+\$DB['VAULT_TOKEN']      = '';
+\$DB['VAULT_CERT_FILE']  = '';
+\$DB['VAULT_KEY_FILE']   = '';
+\$DB['DOUBLE_IEEE754']   = true;
+
+\$ZBX_SERVER      = 'localhost';
+\$ZBX_SERVER_PORT = '10051';
+\$ZBX_SERVER_NAME = 'Zabbix Server';
+
+\$IMAGE_FORMAT_DEFAULT = IMAGE_FORMAT_PNG;
+EOF
+  PHP_USER=$(awk -F= '/^[[:space:]]*user[[:space:]]*=/{gsub(/[[:space:]]/, "", $2); print $2; exit}' /etc/php-fpm.d/zabbix.conf 2>/dev/null || true)
+  PHP_USER="${PHP_USER:-apache}"
+  if chown "$PHP_USER:$PHP_USER" /etc/zabbix/web/zabbix.conf.php 2>/dev/null; then
+    chmod 640 /etc/zabbix/web/zabbix.conf.php
+  else
+    chmod 644 /etc/zabbix/web/zabbix.conf.php
+  fi
 
   cat <<EOF > /etc/nginx/conf.d/zabbix.conf
 server {
@@ -721,6 +795,7 @@ echo "  ติดตั้งระบบเสร็จสมบูรณ์! (
 echo "  - Web Control Panel   : http://$SERVER_IP:$PANEL_PORT ($PANEL_USER / $PANEL_PASS)"
 if [ "$INSTALL_ZABBIX" = "y" ]; then
   echo "  - Zabbix Web Frontend : http://$SERVER_IP:$WEB_PORT (Admin / zabbix)"
+  echo "  - Zabbix DB Password  : $DB_PASS (user: zabbix, db: zabbix)"
 fi
 if [ "$INSTALL_WAZUH" = "y" ]; then
   echo "  - Wazuh Dashboard     : https://$SERVER_IP:443 (ดูรหัสผ่านในหน้า Web Control)"
