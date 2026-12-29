@@ -23,6 +23,7 @@ $MsiPath = $null
 $CleanupMsi = $false
 
 $LocalMsi = Get-ChildItem -Path "$env:USERPROFILE\Downloads", "$env:TEMP" -Filter "zabbix_agent2-7.0*-windows-amd64-openssl.msi" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Length -gt 5MB } |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 
 if ($LocalMsi) {
@@ -43,8 +44,14 @@ if ($LocalMsi) {
     }
     if ($FoundUrl) {
         $MsiPath = "$env:TEMP\$FoundFile"
+        $TempPart = "$MsiPath.part"
         $CleanupMsi = $true
-        & curl.exe -fsS -L --ssl-no-revoke -A "Mozilla/5.0" "$FoundUrl" -o "$MsiPath"
+        & curl.exe -fsS -L --ssl-no-revoke -A "Mozilla/5.0" "$FoundUrl" -o "$TempPart"
+        if ((Test-Path $TempPart) -and ((Get-Item $TempPart).Length -gt 5MB)) {
+            Move-Item -Path $TempPart -Destination $MsiPath -Force
+        } else {
+            Remove-Item -Path $TempPart -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
